@@ -1,0 +1,38 @@
+clusterName: demo-eks
+region: us-east-1
+
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+  annotations:
+    # Replace <ACCOUNT_ID> with your 12-digit AWS account ID
+    eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/demo-eks-lb-controller-irsa-role
+
+# Keep resources bounded so the controller doesn't starve or get OOMKilled
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+# Ensure at least one replica stays up during node drains/upgrades
+podDisruptionBudget:
+  maxUnavailable: 1
+
+# Spread the 2 replicas across different AZs/nodes
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: aws-load-balancer-controller
+
+# Disable optional AWS integrations if you aren't using them yet
+enableShield: false
+enableWaf: false
+enableWafv2: false

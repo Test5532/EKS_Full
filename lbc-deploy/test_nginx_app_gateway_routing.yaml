@@ -1,8 +1,10 @@
+# REQUIRED: Dedicated smoke-test namespace.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: gateway-smoke
 ---
+# REQUIRED BACKEND: 2-replica Nginx target to validate NLB -> Envoy -> Pod traffic.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,7 +23,7 @@ spec:
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: ScheduleAnyway # Spreads echo-app across both nodes without blocking rollouts.
           labelSelector:
             matchLabels:
               app: echo-app
@@ -30,13 +32,14 @@ spec:
           image: public.ecr.aws/nginx/nginx:alpine
           ports:
             - containerPort: 80
-          readinessProbe:
+          readinessProbe: # REQUIRED so EndpointSlice / NLB only route to ready pods.
             httpGet:
               path: /
               port: 80
             initialDelaySeconds: 2
             periodSeconds: 5
 ---
+# REQUIRED: ClusterIP Service backing HTTPRoute backendRefs (inspect via endpointslices).
 apiVersion: v1
 kind: Service
 metadata:
@@ -50,6 +53,9 @@ spec:
       port: 80
       targetPort: 80
 ---
+# REQUIRED: Gateway instance that triggers the 2-pod Envoy proxy Deployment & IP NLB Service.
+# OPTIONAL: infrastructure.parametersRef is omitted here so envoygatewayclass stays the single source
+# of truth; add it only if you need a per-Gateway override on smoke-gateway.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -57,19 +63,15 @@ metadata:
   namespace: envoy-gateway-system
 spec:
   gatewayClassName: envoygatewayclass
-  infrastructure:
-    parametersRef:
-      group: gateway.envoyproxy.io
-      kind: EnvoyProxy
-      name: envoy-proxy-2az
   listeners:
     - name: http
       protocol: HTTP
       port: 80
       allowedRoutes:
         namespaces:
-          from: All
+          from: All # Required for cross-namespace HTTPRoute (gateway-smoke -> envoy-gateway-system).
 ---
+# REQUIRED: L7 route attaching gateway-smoke traffic to echo-app.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -79,7 +81,7 @@ spec:
   parentRefs:
     - name: smoke-gateway
       namespace: envoy-gateway-system
-      sectionName: http
+      sectionName: http # Matches listener name 'http' on smoke-gateway.
   rules:
     - matches:
         - path:
@@ -90,4 +92,4 @@ spec:
           kind: Service
           name: echo-app
           port: 80
-          weight: 1
+          weight: 1 # Optional (default for a single backend).

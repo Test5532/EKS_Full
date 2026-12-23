@@ -1,4 +1,3 @@
-# REQUIRED ORDER: Apply EnvoyProxy first, then GatewayClass (so parametersRef resolves cleanly).
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
@@ -14,14 +13,14 @@ spec:
           topologySpreadConstraints:
             - maxSkew: 1
               topologyKey: topology.kubernetes.io/zone
-              whenUnsatisfiable: ScheduleAnyway # Soft AZ spread across your 2-AZ EKS layout.
+              whenUnsatisfiable: ScheduleAnyway
               labelSelector:
                 matchLabels:
                   app.kubernetes.io/component: proxy
                   app.kubernetes.io/managed-by: envoy-gateway
             - maxSkew: 1
               topologyKey: kubernetes.io/hostname
-              whenUnsatisfiable: DoNotSchedule # Hard 1-pod-per-node spread across your 2 EKS nodes.
+              whenUnsatisfiable: DoNotSchedule
               labelSelector:
                 matchLabels:
                   app.kubernetes.io/component: proxy
@@ -30,14 +29,13 @@ spec:
         type: LoadBalancer
         patch:
           type: StrategicMerge
-          patch:
+          value:
             metadata:
               annotations:
                 service.beta.kubernetes.io/aws-load-balancer-type: "external"
                 service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
-                service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip" # Registers pod IPs directly; may recreate NLB if switching from instance mode.
+                service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
 ---
-# REQUIRED: Cluster-scoped class binding so Gateways inherit 2-AZ proxy & IP NLB settings.
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata:

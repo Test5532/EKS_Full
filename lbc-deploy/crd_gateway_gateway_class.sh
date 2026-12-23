@@ -11,6 +11,7 @@ RELEASE_NAME="envoy-gateway-custom"
 NAMESPACE="envoy-gateway-system"
 GATEWAY_CLASS_NAME="envoygatewayclass"
 EBS_CSI_ROLE_PREFIX="demo-eks-ebs-csi-irsa-role"
+KUBENS_VERSION="${KUBENS_VERSION:-v0.9.5}"
 
 log() {
   printf '[%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"
@@ -28,6 +29,40 @@ require_file() {
     echo "ERROR: required file '$1' not found" >&2
     exit 1
   }
+}
+
+install_kubens() {
+  if command -v kubens >/dev/null 2>&1; then
+    log "kubens already installed at $(command -v kubens)."
+    return 0
+  fi
+
+  require_cmd curl
+  require_cmd tar
+
+  local tmp_dir install_dir archive_url
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' RETURN
+
+  archive_url="https://github.com/ahmetb/kubectx/releases/download/${KUBENS_VERSION}/kubens_${KUBENS_VERSION}_linux_x86_64.tar.gz"
+  log "Installing kubens ${KUBENS_VERSION}..."
+  curl -fsSL "$archive_url" -o "${tmp_dir}/kubens.tar.gz"
+  tar -xzf "${tmp_dir}/kubens.tar.gz" -C "$tmp_dir" kubens
+  chmod +x "${tmp_dir}/kubens"
+
+  if [[ -w /usr/local/bin ]]; then
+    install_dir="/usr/local/bin"
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo mv "${tmp_dir}/kubens" /usr/local/bin/kubens
+    log "kubens installed to /usr/local/bin/kubens."
+    return 0
+  else
+    install_dir="${HOME}/.local/bin"
+    mkdir -p "$install_dir"
+  fi
+
+  mv "${tmp_dir}/kubens" "${install_dir}/kubens"
+  log "kubens installed to ${install_dir}/kubens."
 }
 
 require_cmd kubectl
@@ -53,6 +88,8 @@ require_file "$GATEWAY_CLASS_FILE"
   echo "ERROR: chart directory '$CHART_DIR' not found" >&2
   exit 1
 }
+
+install_kubens
 
 log "Verifying cluster connectivity..."
 kubectl cluster-info >/dev/null

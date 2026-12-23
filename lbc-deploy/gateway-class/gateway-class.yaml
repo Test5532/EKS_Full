@@ -1,49 +1,68 @@
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyProxy
+# ==============================================================================
+# RESOURCE 1: EnvoyProxy (Data-Plane Customization Profile)
+# ------------------------------------------------------------------------------
+# How it works:
+#   Envoy Gateway does not read pod counts or AWS NLB annotations from the
+#   Gateway API Gateway/GatewayClass objects directly. Instead, GatewayClass
+#   points to this EnvoyProxy CR via spec.parametersRef. When a Gateway (such as
+#   smoke-gateway) is reconciled, Envoy Gateway merges this profile into the
+#   generated Envoy proxy Deployment and Kubernetes Service.
+# ==============================================================================
+apiVersion: gateway.envoyproxy.io/v1alpha1 # API group/version for Envoy Gateway's data-plane CRD (v1alpha1 in 1.10.1).
+kind: EnvoyProxy                           # Custom resource defining how the Envoy proxy data plane is rendered.
 metadata:
-  name: envoy-proxy-2az
-  namespace: envoy-gateway-system
-spec:
-  provider:
-    type: Kubernetes
-    kubernetes:
-      envoyDeployment:
-        replicas: 2
-        pod:
-          topologySpreadConstraints:
-            - maxSkew: 1
-              topologyKey: topology.kubernetes.io/zone
-              whenUnsatisfiable: ScheduleAnyway
-              labelSelector:
+  name: envoy-proxy-2az                    # Profile name referenced by GatewayClass.spec.parametersRef.name.
+  namespace: envoy-gateway-system          # Must match the namespace where Envoy Gateway expects namespaced parameters.
+spec:                                      # Desired customization specification for the data plane.
+  provider:                                # Target runtime environment for the Envoy proxy workloads.
+    type: Kubernetes                       # Instructs Envoy Gateway to render native K8s Deployment/Service objects.
+    kubernetes:                            # Kubernetes-specific overrides for the generated proxy resources.
+      envoyDeployment:                     # Controls the Envoy proxy Deployment created per Gateway.
+        replicas: 2                        # Runs 2 proxy pods (2/2 containers each) instead of the default 1.
+        pod:                               # Pod-template-level scheduling and placement overrides.
+          topologySpreadConstraints:       # Scheduler rules controlling how proxy pods distribute across the cluster.
+            - maxSkew: 1                   # Max allowed difference in pod count between any two AZ buckets (1 = balanced).
+              topologyKey: topology.kubernetes.io/zone # Group pods by AWS Availability Zone label on each EKS node.
+              whenUnsatisfiable: ScheduleAnyway # Soft constraint: still schedules if AZ labels/capacity are uneven.
+              labelSelector:               # Matches only Envoy proxy pods managed by Envoy Gateway for spread math.
                 matchLabels:
-                  app.kubernetes.io/component: proxy
-                  app.kubernetes.io/managed-by: envoy-gateway
-            - maxSkew: 1
-              topologyKey: kubernetes.io/hostname
-              whenUnsatisfiable: DoNotSchedule
-              labelSelector:
+                  app.kubernetes.io/component: proxy # Identifies data-plane proxy pods (not control-plane pods).
+                  app.kubernetes.io/managed-by: envoy-gateway # Scopes the constraint to Envoy Gateway ownership.
+            - maxSkew: 1                   # Enforces at most 1 pod difference across individual nodes.
+              topologyKey: kubernetes.io/hostname # Buckets by node hostname (ip-10-20-11-41 vs ip-10-20-12-202).
+              whenUnsatisfiable: DoNotSchedule # Hard constraint: blocks scheduling a 2nd proxy pod onto the same node.
+              labelSelector:               # Same selector so kube-scheduler counts only managed proxy pods.
                 matchLabels:
-                  app.kubernetes.io/component: proxy
-                  app.kubernetes.io/managed-by: envoy-gateway
-      envoyService:
-        type: LoadBalancer
-        patch:
-          type: StrategicMerge
-          value:
-            metadata:
-              annotations:
-                service.beta.kubernetes.io/aws-load-balancer-type: "external"
-                service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
-                service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+                  app.kubernetes.io/component: proxy # Matches proxy component label.
+                  app.kubernetes.io/managed-by: envoy-gateway # Matches Envoy Gateway ownership label.
+      envoyService:                        # Controls the Kubernetes Service fronting the Envoy proxy pods.
+        type: LoadBalancer                 # Requests a cloud load balancer (triggers aws-load-balancer-controller on EKS).
+        patch:                             # Mutates the generated Service before/during reconciliation.
+          type: StrategicMerge             # Uses Kubernetes strategic merge semantics (avoids the v1alpha1 patch.patch error).
+          value:                           # Payload applied by the StrategicMerge patch (must be 'value', not 'patch').
+            metadata:                      # Service metadata overrides.
+              annotations:                 # AWS Load Balancer Controller annotations controlling NLB provisioning.
+                service.beta.kubernetes.io/aws-load-balancer-type: "external" # Provisions an NLB (not legacy CLB).
+                service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing" # Public NLB (needs public subnets).
+                service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip" # Registers pod IPs directly (EndpointSlice-backed).
 ---
-apiVersion: gateway.networking.k8s.io/v1
-kind: GatewayClass
+# ==============================================================================
+# RESOURCE 2: GatewayClass (Cluster-Scoped Controller & Profile Binding)
+# ------------------------------------------------------------------------------
+# How it works:
+#   GatewayClass is cluster-scoped and tells Envoy Gateway's controller which
+#   Gateways it owns. Binding parametersRef here makes envoy-proxy-2az the
+#   cluster-wide default for every Gateway using envoygatewayclass unless a
+#   single Gateway overrides spec.infrastructure.parametersRef.
+# ==============================================================================
+apiVersion: gateway.networking.k8s.io/v1 # Standard Kubernetes Gateway API v1 schema.
+kind: GatewayClass                         # Cluster-scoped template binding a controller to a proxy profile.
 metadata:
-  name: envoygatewayclass
-spec:
-  controllerName: gateway.envoyproxy.io/gatewayclass-controller
-  parametersRef:
-    group: gateway.envoyproxy.io
-    kind: EnvoyProxy
-    name: envoy-proxy-2az
-    namespace: envoy-gateway-system
+  name: envoygatewayclass                  # Referenced by Gateway.spec.gatewayClassName (e.g., smoke-gateway).
+spec:                                      # Desired class configuration.
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller # Claims reconciliation for Envoy Gateway.
+  parametersRef:                           # Links this GatewayClass to the EnvoyProxy customization above.
+    group: gateway.envoyproxy.io           # API group of EnvoyProxy.
+    kind: EnvoyProxy                       # Resource kind being referenced.
+    name: envoy-proxy-2az                  # Exact metadata.name of the EnvoyProxy CR.
+    namespace: envoy-gateway-system        # Namespace containing envoy-proxy-2az.
